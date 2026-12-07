@@ -67,6 +67,7 @@ class BlinkSyncModule:
             "manifest_stale": True,
             "last_manifest_read": datetime.datetime(1970, 1, 1, 0, 0, 0).isoformat(),
         }
+        self._local_storage_status = {}
 
     @property
     def attributes(self):
@@ -121,6 +122,21 @@ class BlinkSyncModule:
     def local_storage_manifest_ready(self):
         """Indicate if the manifest is up-to-date."""
         return not self._local_storage["manifest_stale"]
+
+    @property
+    def local_storage_status(self):
+        """Return the local storage status reported by the sync module."""
+        return self._local_storage_status
+
+    @property
+    def local_storage_used(self):
+        """Return the percentage of local storage in use, if reported."""
+        return self._local_storage_status.get("usb_storage_used")
+
+    @property
+    def local_storage_full(self):
+        """Indicate if the sync module reports local storage as full."""
+        return self._local_storage_status.get("usb_storage_full", False)
 
     async def async_arm(self, value):
         """Arm or disarm camera."""
@@ -208,7 +224,8 @@ class BlinkSyncModule:
                         mod["local_storage_status"] == "active"
                     )
                     self._local_storage["last_manifest_read"] = (
-                        datetime.datetime.utcnow() - datetime.timedelta(seconds=10)
+                        datetime.datetime.now(datetime.timezone.utc)
+                        - datetime.timedelta(seconds=10)
                     ).isoformat()
                     sync_module = mod
         except (TypeError, KeyError):
@@ -351,7 +368,7 @@ class BlinkSyncModule:
             _LOGGER.info("No new videos since last refresh.")
             return False
 
-        resp = await api.request_videos(self.blink, time=interval, page=1)
+        resp = await api.request_clips(self.blink, time=interval)
 
         last_record = {}
         for camera in self.cameras:
@@ -376,7 +393,7 @@ class BlinkSyncModule:
                 name = entry["device_name"]
                 clip_url = entry["media"]
                 timestamp = entry["created_at"]
-                if self.check_new_video_time(timestamp):
+                if self.is_new_cloud_video(entry):
                     self.motion[name] = True and self.arm
                     record = {"clip": clip_url, "time": timestamp}
                     self.last_records[name].append(record)
@@ -466,6 +483,12 @@ class BlinkSyncModule:
             return time_to_seconds(timestamp) > self.blink.last_refresh
         return time_to_seconds(timestamp) > time_to_seconds(reference)
 
+    def is_new_cloud_video(self, media_entry):
+        """Check if the clip of a cloud media entry ended since last refresh."""
+        length = media_entry.get("clip_length") or 0
+        start = time_to_seconds(media_entry["created_at"])
+        return start + length > self.blink.last_refresh
+
     async def update_local_storage_manifest(self):
         """Update local storage manifest, which lists all stored clips."""
         if not self.local_storage:
@@ -532,6 +555,28 @@ class BlinkSyncModule:
 
         self._local_storage["manifest_stale"] = False
         return True
+
+    async def update_local_storage_status(self):
+        """Update the local storage status (usage and health) from the API.
+
+        The status is exposed through the ``local_storage_status``,
+        ``local_storage_used`` and ``local_storage_full`` properties.
+
+        :returns: The status dict, or ``None`` if local storage is inactive
+            or the sync module does not report a status.
+        """
+        if not self.local_storage:
+            return None
+
+        status = await api.request_local_storage_status(
+            self.blink, self.network_id, self.sync_id
+        )
+        if not status:
+            _LOGGER.debug("No local storage status reported for %s", self.name)
+            return None
+
+        self._local_storage_status = status
+        return status
 
     async def poll_local_storage_manifest(
         self, manifest_request_id=None, max_retries=4
@@ -610,11 +655,19 @@ class BlinkOwl(BlinkSyncModule):
     @property
     def network_info(self):
         """Format owl response to resemble sync module."""
+        armed = self.status
+        try:
+            for net in (self.blink.homescreen or {}).get("networks", []):
+                if str(net.get("id")) == str(self.network_id):
+                    armed = net.get("armed", armed)
+                    break
+        except (AttributeError, TypeError):
+            pass
         return {
             "network": {
                 "id": self.network_id,
                 "name": self.name,
-                "armed": self.status,
+                "armed": armed,
                 "sync_module_error": False,
                 "account_id": self.blink.account_id,
             }
@@ -673,11 +726,19 @@ class BlinkLotus(BlinkSyncModule):
     @property
     def network_info(self):
         """Format lotus response to resemble sync module."""
+        armed = self.status
+        try:
+            for net in (self.blink.homescreen or {}).get("networks", []):
+                if str(net.get("id")) == str(self.network_id):
+                    armed = net.get("armed", armed)
+                    break
+        except (AttributeError, TypeError):
+            pass
         return {
             "network": {
                 "id": self.network_id,
                 "name": self.name,
-                "armed": self.status,
+                "armed": armed,
                 "sync_module_error": False,
                 "account_id": self.blink.account_id,
             }
