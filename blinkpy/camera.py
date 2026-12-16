@@ -11,7 +11,7 @@ from json import dumps
 import traceback
 import aiohttp
 from aiofiles import open
-from requests.compat import urljoin
+from urllib.parse import urljoin
 from blinkpy import api
 from blinkpy.helpers.constants import TIMEOUT_MEDIA, ONLINE
 from blinkpy.helpers.util import to_alphanumeric
@@ -666,6 +666,20 @@ class BlinkDoorbell(BlinkCamera):
 
     async def get_sensor_info(self):
         """Get sensor info for blink doorbell camera."""
+        resp = await api.request_doorbell_config(
+            self.sync.blink, self.network_id, self.camera_id
+        )
+        if not isinstance(resp, dict) or "wifi_rssi" not in resp:
+            _LOGGER.warning("Could not retrieve doorbell sensor info %s.", resp)
+            return
+        if (wifi_rssi := resp.get("wifi_rssi")) is not None:
+            self.wifi_strength = wifi_rssi
+        if (temp := resp.get("temp")) is not None:
+            self.temperature = temp
+        self.temperature_calibrated = self.temperature
+        last_connect = resp.get("last_connect") or {}
+        if (battery_voltage := last_connect.get("battery_voltage")) is not None:
+            self._battery_voltage = battery_voltage
 
 
 class BlinkCameraHawk(BlinkCamera):
